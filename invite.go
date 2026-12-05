@@ -4,22 +4,46 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/Mihonarium/discordgo"
 )
 
-// inviteLinkRegexp finds a Discord invite link and captures its code.
-var inviteLinkRegexp = regexp.MustCompile(`(?i)\b(?:https?://)?(?:www\.)?(?:discord\.gg|discord(?:app)?\.com/invite)/([a-z0-9-]{2,64})`)
+// inviteCodeRegexp is what the code of an invite looks like.
+var inviteCodeRegexp = regexp.MustCompile(`^[A-Za-z0-9-]{2,64}$`)
 
 // inviteCode returns the code of the first Discord invite link in the text ("" if there is none).
+// Each word is parsed as a link and its host is compared exactly, so a link to another site with
+// "discord.gg" somewhere in it isn't taken for an invite.
 func inviteCode(content string) string {
-	match := inviteLinkRegexp.FindStringSubmatch(content)
-	if match == nil {
-		return ""
+	for _, word := range strings.Fields(content) {
+		word = strings.Trim(word, "<>()[]\"'.,!?")
+		if !strings.Contains(word, "://") {
+			word = "https://" + word
+		}
+		u, err := url.Parse(word)
+		if err != nil || u.Scheme != "http" && u.Scheme != "https" {
+			continue
+		}
+		code := strings.Trim(u.Path, "/")
+		switch strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.") {
+		case "discord.gg":
+		case "discord.com", "discordapp.com":
+			if !strings.HasPrefix(code, "invite/") {
+				continue
+			}
+			code = strings.TrimPrefix(code, "invite/")
+		default:
+			continue
+		}
+		if inviteCodeRegexp.MatchString(code) {
+			return code
+		}
 	}
-	return match[1]
+	return ""
 }
 
 const (
