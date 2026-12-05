@@ -794,3 +794,45 @@ func TestVoiceInvite(t *testing.T) {
 		t.Errorf("keysWithValue = %v", keys)
 	}
 }
+
+func TestGatewayWatchdog(t *testing.T) {
+	now := time.Now()
+	healthy := &discordgo.Session{LastHeartbeatAck: now.Add(-30 * time.Second).UTC()}
+	silent := &discordgo.Session{LastHeartbeatAck: now.Add(-10 * time.Minute).UTC()}
+	stuck := &discordgo.Session{LastHeartbeatAck: now.UTC()}
+	stuck.Lock() // what the library looks like while (or when stuck) connecting
+	defer stuck.Unlock()
+	if gatewayStalled(healthy, now) || !gatewayStalled(silent, now) || !gatewayStalled(stuck, now) {
+		t.Fatal("gatewayStalled is wrong")
+	}
+
+	bot := &Bot{sessions: []*discordgo.Session{healthy, silent}}
+	for i := 1; i < gatewayStallLimit; i++ {
+		if shard := bot.stalledShard(now); shard != -1 {
+			t.Fatalf("gave up on shard %d after %d checks", shard, i)
+		}
+	}
+	silent.LastHeartbeatAck = now.UTC() // the library reconnected: the count starts over
+	if bot.stalledShard(now) != -1 || bot.stalledChecks[1] != 0 {
+		t.Fatal("a recovered shard is still counted as stalled")
+	}
+	bot.sessions = []*discordgo.Session{healthy, stuck}
+	for i := 1; i < gatewayStallLimit; i++ {
+		bot.stalledShard(now)
+	}
+	if shard := bot.stalledShard(now); shard != 1 {
+		t.Fatalf("stalledShard = %d after %d failed checks; want 1", shard, gatewayStallLimit)
+	}
+
+	// Plenty of sessions left: connect at once. Almost none left: wait (here, until the context ends).
+	if err := waitForSessionBudget(context.Background(), discordgo.SessionInformation{Total: 1000, Remaining: 998, ResetAfter: 1000}, 2); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	err := waitForSessionBudget(ctx, discordgo.SessionInformation{Total: 1000, Remaining: 30, ResetAfter: 3600000}, 2)
+	if err == nil || time.Since(started) < 40*time.Millisecond {
+		t.Fatalf("the bot would connect with 30 sessions left: %v", err)
+	}
+}

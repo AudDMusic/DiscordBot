@@ -21,7 +21,7 @@ import (
 	davesession "github.com/thomas-vilte/dave-go/session"
 )
 
-const release = "discord-bot@0.2.0"
+const release = "discord-bot@0.2.1"
 
 // exitConfig is the exit status for the problems a restart can't fix (a broken config, a rejected
 // token), so that a service manager can be told not to restart the bot in a loop.
@@ -53,6 +53,9 @@ type Bot struct {
 
 	// contentIntent tells whether the bot receives the text of messages that don't mention it.
 	contentIntent bool
+
+	// stalledChecks counts, per shard, the checks in a row that found its connection dead.
+	stalledChecks []int
 
 	sessionsMu         sync.RWMutex
 	sessions           []*discordgo.Session
@@ -204,16 +207,19 @@ func (b *Bot) openSessions(ctx context.Context) error {
 				"Restart the bot once the intent is granted.")
 		}
 	}
+	gateway, err := probe.GatewayBot()
+	if isUnauthorized(err) {
+		return errBadToken
+	}
+	if err != nil {
+		return fmt.Errorf("can't get the gateway information: %w", err)
+	}
 	shardCount := b.cfg.ShardCount
 	if shardCount == 0 {
-		gateway, err := probe.GatewayBot()
-		if isUnauthorized(err) {
-			return errBadToken
-		}
-		if err != nil {
-			return fmt.Errorf("can't get the gateway information: %w", err)
-		}
 		shardCount = max(gateway.Shards, 1)
+	}
+	if err := waitForSessionBudget(ctx, gateway.SessionStartLimit, shardCount); err != nil {
+		return err
 	}
 	for shardID := 0; shardID < shardCount; shardID++ {
 		s, err := b.newSession(shardID, shardCount)
@@ -278,6 +284,7 @@ func (b *Bot) janitor(ctx context.Context) {
 		case <-ticker.C:
 			b.limiter.Prune()
 			b.voice.cleanup()
+			b.exitIfStalled()
 		}
 	}
 }

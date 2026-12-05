@@ -44,7 +44,9 @@ whether the audio it receives decodes.
 ## Running it as a service
 [`discordbot.service`](discordbot.service) is a systemd unit with a sandbox and memory limits. Adjust the paths and the
 user in it, copy it to `/etc/systemd/system/` and run `systemctl enable --now discordbot`. The bot exits with status 78
-when its config is broken or Discord rejects its token, and the unit doesn't restart it in that case.
+when its config is broken or Discord rejects its token, and the unit doesn't restart it in that case. It also checks
+its own connection to Discord once a minute and exits when it has been dead for five minutes, so that the unit starts
+it again: a bot that is running but not connected would otherwise look fine.
 
 ## Limits and abuse prevention
 Every recognition is an API request, so the bot limits how many of them one user or one server can cause. The defaults
